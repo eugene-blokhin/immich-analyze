@@ -19,7 +19,10 @@ const FULL_METADATA: &str = r#"{
         { "name": "Ann", "birthDate": "1990-01-15" },
         { "name": "Guest" }
     ],
-    "tags": [{ "value": "family" }, { "value": "beach" }],
+    "tags": [
+        { "id": "tag-family", "name": "family", "value": "family" },
+        { "id": "tag-beach", "name": "beach", "value": "beach" }
+    ],
     "exifInfo": {
         "description": "Sunset on the Tagus",
         "city": "Lisbon",
@@ -113,6 +116,10 @@ fn asset_metadata_is_read_from_a_full_immich_payload() {
 
     let tags: Vec<&str> = metadata.tags.iter().map(|tag| tag.value.as_str()).collect();
     assert_eq!(tags, ["family", "beach"]);
+    assert_eq!(
+        metadata.tags.first().and_then(|tag| tag.id.as_deref()),
+        Some("tag-family")
+    );
 
     let exif = metadata.exif_info.expect("exif info is present");
     assert_eq!(exif.description.as_deref(), Some("Sunset on the Tagus"));

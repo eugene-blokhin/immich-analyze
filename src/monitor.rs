@@ -68,13 +68,14 @@ pub async fn process_new_asset(
         Err(err) => return Err(err),
     };
 
-    let final_prompt = enrich_prompt_if_needed(ctx, &asset_id)
+    let enriched_prompt = enrich_prompt_if_needed(ctx, &asset_id)
         .await
         .unwrap_or_else(|| ctx.prompt.to_owned());
+    let final_prompt = ctx.output_prompt(&enriched_prompt);
 
     let (analysis, rejected) = match ctx
         .host_manager
-        .analyze_image(image_data, &final_prompt, asset_id)
+        .analyze_image_with_tags(image_data, &final_prompt, asset_id, ctx.generate_tags)
         .await
     {
         Ok(analysis) => (analysis, false),
@@ -84,6 +85,7 @@ pub async fn process_new_asset(
             ImageAnalysisResult {
                 asset_id,
                 description: blocked_marker_text(status, &message),
+                tags: Vec::new(),
             },
             true,
         ),
@@ -109,6 +111,11 @@ pub async fn process_new_asset(
     )
     .await?;
 
+    if ctx.generate_tags && !analysis.tags.is_empty() {
+        ctx.immich_api_provider
+            .add_asset_tags(&analysis.asset_id, &analysis.tags)
+            .await?;
+    }
     ctx.immich_api_provider
         .update_description(&analysis.asset_id, &final_description)
         .await?;
@@ -317,7 +324,8 @@ async fn handle_api_poll(
                             config_clone.enrich_prompt,
                             config_clone.preserve_human,
                             config_clone.disable_ai_wrapper,
-                        );
+                        )
+                        .with_generate_tags(config_clone.generate_tags);
 
                         let result = process_new_asset(&ctx, thumbnail_data, asset_id).await;
 

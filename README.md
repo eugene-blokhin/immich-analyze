@@ -19,6 +19,7 @@ The application uses the Immich API (requires `IMMICH_API_URL` + `IMMICH_API_KEY
 - Internationalization support (English and Russian)
 - Docker container support
 - Prompt enrichment: optionally enrich AI prompts with asset metadata (EXIF, location, camera info, people with ages, tags, resolution, MIME type)
+- Optional AI-generated Immich tags (`--generate-tags` / `IMMICH_ANALYZE_GENERATE_TAGS=true`)
 - Selective description updates: use `--preserve-human` with any overwrite policy to preserve human-written text outside `[AI]...[/AI]` blocks; use `--overwrite-policy missing-ai` to process only assets without existing AI blocks
 - Structured logging via `env_logger` (configure with `RUST_LOG` environment variable)
 - Wait for Immich to become available on startup (configurable timeout)
@@ -158,6 +159,8 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key nix run github:tima
 | `IMMICH_ANALYZE_API_KEY` | API key for llama.cpp server or OpenRouter authentication | *(none)* |
 | `IMMICH_ANALYZE_MODEL_NAME` | Model name for image analysis | `qwen3-vl:4b-thinking-q4_K_M` |
 | `IMMICH_ANALYZE_PROMPT` | Prompt for generating image descriptions | *See below* |
+| `IMMICH_ANALYZE_PROMPT_ADDITION` | Extra instructions appended to the default or replacement prompt | *(none)* |
+| `IMMICH_ANALYZE_GENERATE_TAGS` | Generate relevant tags and save them to Immich while preserving existing tags | `false` |
 | `IMMICH_ANALYZE_ENRICH_PROMPT` | Enable prompt enrichment with asset metadata | `false` |
 | `IMMICH_ANALYZE_API_POLL_INTERVAL` | API poll interval in seconds | `10` |
 
@@ -187,6 +190,8 @@ IMMICH_API_URL=http://localhost:2283 IMMICH_API_KEY=your_key nix run github:tima
 | `RUST_LOG` | Logging level (`error`, `warn`, `info`, `debug`, `trace`) | `info` |
 
 > **Default prompt**: `Create a detailed description for the image for proper image search functionality. In the response, provide only the description without introductory words. Also specify the image format (Wallpaper, Screenshot, Drawing, City photo, Selfie, etc.). The format must be correct. If in doubt, name the most likely option and don't think too long.`
+
+Use `--prompt` / `IMMICH_ANALYZE_PROMPT` to replace the default prompt, or `--prompt-addition` / `IMMICH_ANALYZE_PROMPT_ADDITION` to append your own instructions. Enable tag generation with `--generate-tags` / `IMMICH_ANALYZE_GENERATE_TAGS=true`; generated tags are created in Immich when needed and added without removing existing asset tags.
 
 > **Backwards Compatibility**: The deprecated `IMMICH_ANALYZE_OLLAMA_HOSTS` variable is still supported and will be automatically mapped to `IMMICH_ANALYZE_HOSTS` when `IMMICH_ANALYZE_INTERFACE=ollama`.
 
@@ -233,7 +238,11 @@ Options:
       --timeout <TIMEOUT>
           HTTP request timeout in seconds [default: 300]
       --prompt <PROMPT>
-          Prompt for generating image description [default: "Create a detailed description for the image for proper image search functionality. In the response, provide only the description without introductory words. Also specify the image format (Wallpaper, Screenshot, Drawing, City photo, Selfie, etc.). The format must be correct. If in doubt, name the most likely option and don't think too long."]
+          Prompt for generating image description [env: IMMICH_ANALYZE_PROMPT] [default: see default prompt above]
+      --prompt-addition <PROMPT_ADDITION>
+          Additional instructions appended to the default or replacement prompt [env: IMMICH_ANALYZE_PROMPT_ADDITION] [default: ""]
+      --generate-tags
+          Generate and save Immich tags alongside the description [env: IMMICH_ANALYZE_GENERATE_TAGS] [default: false]
       --lang <LANG>
           Interface language (ru, en) [default: ""]
       --max-retries <MAX_RETRIES>

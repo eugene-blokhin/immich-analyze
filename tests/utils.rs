@@ -26,6 +26,7 @@ fn unreachable_provider() -> ApiProvider {
 fn analysis(description: &str) -> ImageAnalysisResult {
     ImageAnalysisResult {
         description: description.to_owned(),
+        tags: Vec::new(),
         asset_id: Uuid::from_u128(1),
     }
 }

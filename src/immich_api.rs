@@ -6,7 +6,8 @@ use crate::{
 use bytes::Bytes;
 use log::{debug, info, warn};
 use reqwest::{Client, StatusCode, header::HeaderValue};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use url::Url;
 use uuid::Uuid;
@@ -42,7 +43,21 @@ pub struct PersonInfo {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TagInfo {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
     pub value: String,
+}
+
+impl TagInfo {
+    fn name_for_lookup(&self) -> &str {
+        self.name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&self.value)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -578,6 +593,183 @@ impl ApiProvider {
                 error: "No API keys available".to_owned(),
             }),
         )
+    }
+
+    /// Adds generated tags to an asset without removing its existing tags.
+    ///
+    /// Tags are created when they do not already exist, then attached through the Immich tag API.
+    ///
+    /// # Errors
+    /// Returns errors when Immich tags cannot be read, tags cannot be created, or a tag cannot
+    /// be attached to the asset.
+    pub async fn add_asset_tags(
+        &self,
+        asset_id: &Uuid,
+        tag_names: &[String],
+    ) -> Result<(), AnalysisError> {
+        #[derive(Serialize)]
+        struct CreateTagRequest<'a> {
+            name: &'a str,
+        }
+
+        #[derive(Serialize)]
+        struct TagAssetsRequest<'a> {
+            ids: [&'a Uuid; 1],
+        }
+
+        let mut seen_names = HashSet::new();
+        let cleaned_tag_names: Vec<String> = tag_names
+            .iter()
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty() && seen_names.insert(name.to_lowercase()))
+            .collect();
+        if cleaned_tag_names.is_empty() {
+            return Ok(());
+        }
+
+        let tags_url =
+            self.base_url
+                .join("/api/tags")
+                .map_err(|err| AnalysisError::InvalidConfig {
+                    error: format_error_chain(&err),
+                })?;
+        let asset_url = self
+            .base_url
+            .join(&format!("/api/assets/{asset_id}"))
+            .map_err(|err| AnalysisError::InvalidConfig {
+                error: format_error_chain(&err),
+            })?;
+        let mut last_error = None;
+
+        for client in &self.clients {
+            let metadata_response =
+                match Self::send_asset_request(*asset_id, client.get(asset_url.clone())).await {
+                    Ok(response) => response,
+                    Err(err) => {
+                        last_error = Some(err);
+                        continue;
+                    }
+                };
+            if let Err(err) = metadata_response.json::<AssetMetadata>().await {
+                return Err(AnalysisError::JsonParsing {
+                    subject: Subject::Asset(*asset_id),
+                    error: format_error_chain(&err),
+                });
+            }
+
+            let tags_response =
+                match Self::send_asset_request(*asset_id, client.get(tags_url.clone())).await {
+                    Ok(response) => response,
+                    Err(err) => {
+                        last_error = Some(err);
+                        continue;
+                    }
+                };
+            let existing_tags: Vec<TagInfo> =
+                tags_response
+                    .json()
+                    .await
+                    .map_err(|err| AnalysisError::JsonParsing {
+                        subject: Subject::Asset(*asset_id),
+                        error: format_error_chain(&err),
+                    })?;
+            let mut ids_by_name: HashMap<String, String> = existing_tags
+                .iter()
+                .filter_map(|tag| {
+                    let id = tag.id.as_ref()?;
+                    let name = tag.name_for_lookup().trim();
+                    (!name.is_empty()).then(|| (name.to_lowercase(), id.clone()))
+                })
+                .collect();
+
+            let mut operation_failed = false;
+            for name in &cleaned_tag_names {
+                let normalized = name.to_lowercase();
+                let id = if let Some(id) = ids_by_name.get(&normalized) {
+                    id.clone()
+                } else {
+                    let body = CreateTagRequest { name };
+                    let response = match Self::send_asset_request(
+                        *asset_id,
+                        client.post(tags_url.clone()).json(&body),
+                    )
+                    .await
+                    {
+                        Ok(response) => response,
+                        Err(err) => {
+                            last_error = Some(err);
+                            operation_failed = true;
+                            break;
+                        }
+                    };
+                    let created: TagInfo =
+                        response
+                            .json()
+                            .await
+                            .map_err(|err| AnalysisError::JsonParsing {
+                                subject: Subject::Asset(*asset_id),
+                                error: format_error_chain(&err),
+                            })?;
+                    let Some(id) = created.id else {
+                        return Err(AnalysisError::JsonParsing {
+                            subject: Subject::Asset(*asset_id),
+                            error: format!("Immich did not return an ID for created tag '{name}'"),
+                        });
+                    };
+                    ids_by_name.insert(normalized, id.clone());
+                    id
+                };
+                let tag_assets_url = self
+                    .base_url
+                    .join(&format!("/api/tags/{id}/assets"))
+                    .map_err(|err| AnalysisError::InvalidConfig {
+                        error: format_error_chain(&err),
+                    })?;
+                let body = TagAssetsRequest { ids: [asset_id] };
+                if let Err(err) =
+                    Self::send_asset_request(*asset_id, client.put(tag_assets_url).json(&body))
+                        .await
+                {
+                    last_error = Some(err);
+                    operation_failed = true;
+                    break;
+                }
+            }
+            if !operation_failed {
+                return Ok(());
+            }
+        }
+
+        Err(
+            last_error.unwrap_or_else(|| AnalysisError::HttpClientError {
+                asset_id: Some(*asset_id),
+                error: "No API keys available".to_owned(),
+            }),
+        )
+    }
+
+    async fn send_asset_request(
+        asset_id: Uuid,
+        request: reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, AnalysisError> {
+        match request.send().await {
+            Ok(response) if response.status().is_success() => Ok(response),
+            Ok(response) => Err(AnalysisError::HttpError {
+                status: response.status(),
+                subject: Subject::Asset(asset_id),
+                response: match response.text().await {
+                    Ok(text) => text,
+                    Err(err) => {
+                        warn!("Failed to read response body: {err}");
+                        String::new()
+                    }
+                },
+            }),
+            Err(err) => Err(AnalysisError::HttpClientError {
+                asset_id: Some(asset_id),
+                error: format_error_chain(&err),
+            }),
+        }
     }
 
     /// Checks if an asset already has a description via API.

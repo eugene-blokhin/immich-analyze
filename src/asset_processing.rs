@@ -39,13 +39,14 @@ async fn process_asset(
     asset_id: Uuid,
     existing_description: Option<String>,
 ) -> Result<ImageAnalysisResult, AnalysisError> {
-    let final_prompt = enrich_prompt_if_needed(ctx, &asset_id)
+    let enriched_prompt = enrich_prompt_if_needed(ctx, &asset_id)
         .await
         .unwrap_or_else(|| ctx.prompt.to_owned());
+    let final_prompt = ctx.output_prompt(&enriched_prompt);
 
     let (analysis, rejected) = match ctx
         .host_manager
-        .analyze_image(image_data, &final_prompt, asset_id)
+        .analyze_image_with_tags(image_data, &final_prompt, asset_id, ctx.generate_tags)
         .await
     {
         Ok(analysis) => (analysis, false),
@@ -55,6 +56,7 @@ async fn process_asset(
             ImageAnalysisResult {
                 asset_id,
                 description: blocked_marker_text(status, &message),
+                tags: Vec::new(),
             },
             true,
         ),
@@ -70,6 +72,11 @@ async fn process_asset(
     )
     .await?;
 
+    if ctx.generate_tags && !analysis.tags.is_empty() {
+        ctx.immich_api_provider
+            .add_asset_tags(&analysis.asset_id, &analysis.tags)
+            .await?;
+    }
     ctx.immich_api_provider
         .update_description(&analysis.asset_id, &final_description)
         .await?;
@@ -93,11 +100,11 @@ pub async fn process_assets_concurrently(
     host_manager: Arc<HostManager>,
 ) -> Vec<(String, Result<ImageAnalysisResult, AnalysisError>)> {
     stream::iter(assets.into_iter().map(|asset| {
-        let prompt = args.prompt.clone();
         let progress_clone = Arc::clone(&progress);
         let lang = locale.to_owned();
         let overwrite_policy = args.effective_overwrite_policy();
         let asset_id = asset.id;
+        let prompt = args.effective_prompt();
         let host_manager_clone = Arc::clone(&host_manager);
 
         async move {
@@ -136,7 +143,8 @@ pub async fn process_assets_concurrently(
                 args.enrich_prompt,
                 args.preserve_human,
                 args.disable_ai_wrapper,
-            );
+            )
+            .with_generate_tags(args.generate_tags);
 
             let result = process_asset_with_existing_check(&ctx, thumbnail_data, asset_id).await;
             match &result {

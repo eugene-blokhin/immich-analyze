@@ -299,8 +299,18 @@ pub async fn enrich_prompt_if_needed(
                 })
                 .collect();
 
-            let tag_values: Vec<String> =
-                metadata.tags.iter().map(|tag| tag.value.clone()).collect();
+            let tag_values: Vec<String> = metadata
+                .tags
+                .iter()
+                .map(|tag| {
+                    if tag.value.is_empty() {
+                        tag.name.clone().unwrap_or_default()
+                    } else {
+                        tag.value.clone()
+                    }
+                })
+                .filter(|tag| !tag.is_empty())
+                .collect();
 
             let mut context = PromptContext::new(ctx.prompt)
                 .with_file_info(metadata.original_file_name, metadata.r#type)
