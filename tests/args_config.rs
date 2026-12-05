@@ -22,6 +22,9 @@ fn explicit_values_override_defaults() {
         "--overwrite-existing",
         "--preserve-human",
         "--enrich-prompt",
+        "--generate-tags",
+        "--prompt-addition",
+        "Mention the season.",
         "--interface",
         "llamacpp",
         "--thumbnail-size",
@@ -44,6 +47,11 @@ fn explicit_values_override_defaults() {
     assert!(args.overwrite_existing);
     assert!(args.preserve_human);
     assert!(args.enrich_prompt);
+    assert!(args.generate_tags);
+    assert_eq!(
+        args.effective_prompt(),
+        format!("{}\n\nMention the season.", args.prompt)
+    );
     assert_eq!(args.interface, Interface::Llamacpp);
     assert_eq!(args.thumbnail_size, ThumbnailSize::Thumbnail);
     assert_eq!(args.api_poll_interval, 42);
@@ -52,6 +60,19 @@ fn explicit_values_override_defaults() {
     assert_eq!(args.max_retries, 3);
     assert_eq!(args.model_name, "custom-model");
     assert_eq!(args.lang, "ru");
+}
+
+#[test]
+fn prompt_additions_are_empty_by_default_and_replacement_prompts_are_supported() {
+    let defaults = parse(&[]);
+    assert_eq!(defaults.prompt_addition, "");
+    assert_eq!(defaults.effective_prompt(), defaults.prompt);
+
+    let replacement = parse(&["--prompt", "Describe only the main subject."]);
+    assert_eq!(
+        replacement.effective_prompt(),
+        "Describe only the main subject."
+    );
 }
 
 #[test]
@@ -114,6 +135,7 @@ fn monitor_config_is_derived_from_args() {
     let args = parse(&[
         "--monitor",
         "--enrich-prompt",
+        "--generate-tags",
         "--preserve-human",
         "--thumbnail-size",
         "fullsize",
@@ -129,6 +151,7 @@ fn monitor_config_is_derived_from_args() {
     assert_eq!(config.overwrite_policy, OverwritePolicy::All);
     assert_eq!(config.api_poll_interval, 7);
     assert!(config.enrich_prompt);
+    assert!(config.generate_tags);
     assert!(config.preserve_human);
     assert!(!config.disable_ai_wrapper);
     assert_eq!(config.thumbnail_size, ThumbnailSize::Fullsize);

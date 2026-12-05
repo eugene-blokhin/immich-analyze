@@ -21,7 +21,43 @@ use uuid::Uuid;
 #[derive(Debug)]
 pub struct ImageAnalysisResult {
     pub description: String,
+    pub tags: Vec<String>,
     pub asset_id: Uuid,
+}
+
+#[derive(serde::Deserialize)]
+struct GeneratedAnalysis {
+    description: String,
+    tags: Vec<String>,
+}
+
+fn parse_analysis_content(
+    content: &str,
+    generate_tags: bool,
+    asset_id: Uuid,
+) -> Result<(String, Vec<String>), AnalysisError> {
+    if generate_tags {
+        let trimmed = content.trim();
+        let body = trimmed
+            .strip_prefix("```json")
+            .or_else(|| trimmed.strip_prefix("```"))
+            .unwrap_or(trimmed);
+        let content = body.strip_suffix("```").unwrap_or(body).trim();
+        let generated: GeneratedAnalysis =
+            serde_json::from_str(content).map_err(|err| AnalysisError::JsonParsing {
+                subject: Subject::Asset(asset_id),
+                error: format_error_chain(&err),
+            })?;
+        let tags = generated
+            .tags
+            .into_iter()
+            .map(|tag| tag.trim().to_owned())
+            .filter(|tag| !tag.is_empty())
+            .collect();
+        Ok((generated.description.trim().to_owned(), tags))
+    } else {
+        Ok((content.trim().to_owned(), Vec::new()))
+    }
 }
 
 impl Interface {
@@ -327,6 +363,7 @@ impl HostManager {
                 return Ok(host.clone());
             }
         }
+
         drop(permanently_unavailable);
 
         if let Some((host, timestamp)) = unavailable.iter().min_by_key(|(_, timestamp)| *timestamp)
@@ -395,6 +432,22 @@ impl HostManager {
         image_data: Bytes,
         prompt: &str,
         asset_id: Uuid,
+    ) -> Result<ImageAnalysisResult, AnalysisError> {
+        self.analyze_image_with_tags(image_data, prompt, asset_id, false)
+            .await
+    }
+
+    /// Analyzes an image and optionally extracts generated tags from a JSON response.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::analyze_image`], plus a JSON parsing error if tag
+    /// generation is enabled and the model does not return the requested JSON object.
+    pub async fn analyze_image_with_tags(
+        &self,
+        image_data: Bytes,
+        prompt: &str,
+        asset_id: Uuid,
+        generate_tags: bool,
     ) -> Result<ImageAnalysisResult, AnalysisError> {
         info!(
             "Starting {:?} analysis for asset: {asset_id}",
@@ -515,7 +568,11 @@ impl HostManager {
                                     let content = self.interface.parse_response(&json_value);
 
                                     if let Some(raw_description) = content {
-                                        let description = raw_description.trim().to_owned();
+                                        let (description, tags) = parse_analysis_content(
+                                            raw_description,
+                                            generate_tags,
+                                            asset_id,
+                                        )?;
                                         if description.is_empty() {
                                             warn!("Empty response for image: {asset_id}");
                                             last_error =
@@ -529,6 +586,7 @@ impl HostManager {
                                             );
                                             return Ok(ImageAnalysisResult {
                                                 description,
+                                                tags,
                                                 asset_id,
                                             });
                                         }
@@ -772,5 +830,53 @@ impl HostManager {
                 error: format_error_chain(&err),
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod analysis_response_tests {
+    use super::{AnalysisError, Uuid, parse_analysis_content};
+
+    #[test]
+    fn generated_analysis_parses_description_and_normalized_tags() {
+        let (description, tags) = parse_analysis_content(
+            r#"{"description":" A sunset over the sea. ","tags":[" beach ", "", "sunset"]}"#,
+            true,
+            Uuid::from_u128(1),
+        )
+        .expect("valid generated analysis");
+
+        assert_eq!(description, "A sunset over the sea.");
+        assert_eq!(tags, ["beach", "sunset"]);
+    }
+
+    #[test]
+    fn generated_analysis_accepts_json_fences() {
+        let (description, tags) = parse_analysis_content(
+            "```json\n{\"description\":\"A cat.\",\"tags\":[\"cat\"]}\n```",
+            true,
+            Uuid::from_u128(1),
+        )
+        .expect("fenced JSON is parsed");
+
+        assert_eq!(description, "A cat.");
+        assert_eq!(tags, ["cat"]);
+    }
+
+    #[test]
+    fn malformed_generated_analysis_is_reported() {
+        assert!(matches!(
+            parse_analysis_content("A cat.", true, Uuid::from_u128(1)),
+            Err(AnalysisError::JsonParsing { .. })
+        ));
+    }
+
+    #[test]
+    fn ordinary_description_responses_remain_unchanged() {
+        let (description, tags) = parse_analysis_content("  A cat.  ", false, Uuid::from_u128(1))
+            .expect("plain description is accepted");
+
+        assert_eq!(description, "A cat.");
+        assert_eq!(tags, Vec::<String>::new());
     }
 }

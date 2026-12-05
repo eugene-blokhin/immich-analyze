@@ -184,13 +184,8 @@ async fn run_monitor_mode(
         OverwritePolicy::None => {}
     }
     let monitor_config = MonitorConfig::from_args(args, locale);
-    monitor::run(
-        immich_api_provider,
-        &args.prompt,
-        &monitor_config,
-        host_manager,
-    )
-    .await;
+    let prompt = args.effective_prompt();
+    monitor::run(immich_api_provider, &prompt, &monitor_config, host_manager).await;
     Ok(())
 }
 

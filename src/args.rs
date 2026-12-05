@@ -122,6 +122,7 @@ pub struct Args {
     /// Prompt for generating image description
     #[arg(
         long,
+        env = "IMMICH_ANALYZE_PROMPT",
         default_value = concat!(
             "Create a detailed description for the image for proper image search functionality. ",
             "In the response, provide only the description without introductory words. ",
@@ -130,6 +131,12 @@ pub struct Args {
         )
     )]
     pub prompt: String,
+    /// Additional instructions appended to the default or replacement prompt
+    #[arg(long, env = "IMMICH_ANALYZE_PROMPT_ADDITION", default_value = "")]
+    pub prompt_addition: String,
+    /// Generate and save Immich tags alongside the description
+    #[arg(long, env = "IMMICH_ANALYZE_GENERATE_TAGS", default_value_t = false)]
+    pub generate_tags: bool,
     /// Interface language (ru, en)
     #[arg(long, default_value = "")]
     pub lang: String,
@@ -163,6 +170,15 @@ pub struct Args {
 }
 
 impl Args {
+    #[must_use]
+    pub fn effective_prompt(&self) -> String {
+        if self.prompt_addition.is_empty() {
+            self.prompt.clone()
+        } else {
+            format!("{}\n\n{}", self.prompt, self.prompt_addition)
+        }
+    }
+
     #[must_use]
     pub fn effective_overwrite_policy(&self) -> OverwritePolicy {
         match self.overwrite_policy {
